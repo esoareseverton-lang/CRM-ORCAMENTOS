@@ -1,0 +1,354 @@
+import React, { useState, useEffect } from "react";
+
+// App: Gerador de Orçamentos (single-file React component)
+// - Usa TailwindCSS para estilos (assume já configurado no projeto)
+// - Persistência simples via localStorage (clientes, produtos, orçamentos)
+// - Lógica de desconto por número de parcelas: 1x -> 9%, 2x -> 8%, ..., 9x -> 1%
+// - Gera um orçamento visual que pode ser impresso ou salvo como PDF (usa window.print() ou bibliotecas externas)
+
+export default function App() {
+  // Clientes
+  const [clients, setClients] = useState(() => {
+    const raw = localStorage.getItem("crm_clients");
+    return raw ? JSON.parse(raw) : [];
+  });
+  const [products, setProducts] = useState(() => {
+    const raw = localStorage.getItem("crm_products");
+    return raw ? JSON.parse(raw) : [];
+  });
+
+  // Form states
+  const [clientForm, setClientForm] = useState({ name: "", email: "", phone: "", address: "" });
+  const [productForm, setProductForm] = useState({ name: "", price: "", sku: "" });
+
+  // Cart / orçamento
+  const [selectedClientId, setSelectedClientId] = useState(null);
+  const [cart, setCart] = useState([]);
+  const [parcelas, setParcelas] = useState(1);
+  const [paymentMethodNote, setPaymentMethodNote] = useState("");
+
+  // Orçamentos salvos
+  const [quotes, setQuotes] = useState(() => {
+    const raw = localStorage.getItem("crm_quotes");
+    return raw ? JSON.parse(raw) : [];
+  });
+
+  useEffect(() => {
+    localStorage.setItem("crm_clients", JSON.stringify(clients));
+  }, [clients]);
+  useEffect(() => {
+    localStorage.setItem("crm_products", JSON.stringify(products));
+  }, [products]);
+  useEffect(() => {
+    localStorage.setItem("crm_quotes", JSON.stringify(quotes));
+  }, [quotes]);
+
+  // Discount lookup: 1->9%, 2->8% ... 9->1%
+  function descontoPorParcelas(n) {
+    const mapping = { 1: 9, 2: 8, 3: 7, 4: 6, 5: 5, 6: 4, 7: 3, 8: 2, 9: 1 };
+    return mapping[Math.min(Math.max(1, n), 9)] || 0;
+  }
+
+  function addClient(e) {
+    e.preventDefault();
+    const newClient = { id: Date.now().toString(), ...clientForm };
+    setClients((s) => [newClient, ...s]);
+    setClientForm({ name: "", email: "", phone: "", address: "" });
+  }
+
+  function addProduct(e) {
+    e.preventDefault();
+    const price = parseFloat(productForm.price || 0);
+    const newProduct = { id: Date.now().toString(), ...productForm, price };
+    setProducts((s) => [newProduct, ...s]);
+    setProductForm({ name: "", price: "", sku: "" });
+  }
+
+  function addToCart(productId, qty = 1) {
+    const prod = products.find((p) => p.id === productId);
+    if (!prod) return;
+    setCart((c) => {
+      const existing = c.find((i) => i.product.id === productId);
+      if (existing) {
+        return c.map((i) => (i.product.id === productId ? { ...i, qty: i.qty + qty } : i));
+      }
+      return [{ id: Date.now().toString(), product: prod, qty }, ...c];
+    });
+  }
+
+  function updateQty(itemId, qty) {
+    setCart((c) => c.map((i) => (i.id === itemId ? { ...i, qty: Math.max(1, qty) } : i)));
+  }
+
+  function removeFromCart(itemId) {
+    setCart((c) => c.filter((i) => i.id !== itemId));
+  }
+
+  function subtotalEquipamentos() {
+    return cart.reduce((s, it) => s + it.product.price * it.qty, 0);
+  }
+
+  function descontoValor() {
+    const perc = descontoPorParcelas(parcelas);
+    return +(subtotalEquipamentos() * (perc / 100)).toFixed(2);
+  }
+
+  function totalComDesconto() {
+    return +(subtotalEquipamentos() - descontoValor()).toFixed(2);
+  }
+
+  function gerarOrcamento() {
+    if (!selectedClientId) {
+      alert("Selecione um cliente antes de gerar o orçamento.");
+      return;
+    }
+    if (cart.length === 0) {
+      alert("Adicione pelo menos 1 produto ao orçamento.");
+      return;
+    }
+
+    const client = clients.find((c) => c.id === selectedClientId);
+    const quote = {
+      id: Date.now().toString(),
+      client,
+      items: cart,
+      parcelas,
+      descontoPerc: descontoPorParcelas(parcelas),
+      descontoValor: descontoValor(),
+      subtotal: subtotalEquipamentos(),
+      total: totalComDesconto(),
+      note: paymentMethodNote,
+      createdAt: new Date().toISOString(),
+    };
+    setQuotes((q) => [quote, ...q]);
+    // limpando carrinho para novo orçamento
+    setCart([]);
+    setParcelas(1);
+    setPaymentMethodNote("");
+    alert("Orçamento gerado e salvo localmente.");
+  }
+
+  function exportQuoteToWindow(quote) {
+    // Abre uma nova janela com o HTML do orçamento para impressão/salvar como PDF
+    const win = window.open("", "_blank", "noopener,noreferrer");
+    const itemsHtml = quote.items
+      .map(
+        (it, idx) => `
+      <tr>
+        <td style="padding:8px;border:1px solid #ddd">${idx + 1}</td>
+        <td style="padding:8px;border:1px solid #ddd">${it.product.name}</td>
+        <td style="padding:8px;border:1px solid #ddd">${it.product.sku || "-"}</td>
+        <td style="padding:8px;border:1px solid #ddd">${it.qty}</td>
+        <td style="padding:8px;border:1px solid #ddd">R$ ${it.product.price.toFixed(2)}</td>
+        <td style="padding:8px;border:1px solid #ddd">R$ ${(it.product.price * it.qty).toFixed(2)}</td>
+      </tr>`
+      )
+      .join("");
+
+    const html = `
+      <html>
+      <head>
+        <meta charset="utf-8" />
+        <title>Orçamento - ${quote.client.name}</title>
+      </head>
+      <body style="font-family:Arial,Helvetica,sans-serif;padding:20px">
+        <div style="max-width:900px;margin:0 auto">
+          <header style="display:flex;justify-content:space-between;align-items:center">
+            <div>
+              <h1 style="margin:0">[Sua Empresa]</h1>
+              <div>Website: seu-dominio.com | Email: contato@seu-dominio.com</div>
+            </div>
+            <div style="text-align:right">
+              <strong>Orçamento</strong><br/>
+              Nº: ${quote.id}<br/>
+              Data: ${new Date(quote.createdAt).toLocaleString()}
+            </div>
+          </header>
+
+          <section style="margin-top:16px;padding:12px;border:1px solid #eee">
+            <strong>Cliente</strong>
+            <div>${quote.client.name}</div>
+            <div>${quote.client.email || ""} ${quote.client.phone ? "| " + quote.client.phone : ""}</div>
+            <div>${quote.client.address || ""}</div>
+          </section>
+
+          <table style="width:100%;border-collapse:collapse;margin-top:12px">
+            <thead>
+              <tr>
+                <th style="padding:8px;border:1px solid #ddd">#</th>
+                <th style="padding:8px;border:1px solid #ddd">Produto</th>
+                <th style="padding:8px;border:1px solid #ddd">SKU</th>
+                <th style="padding:8px;border:1px solid #ddd">Qtd</th>
+                <th style="padding:8px;border:1px solid #ddd">Unit</th>
+                <th style="padding:8px;border:1px solid #ddd">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${itemsHtml}
+            </tbody>
+          </table>
+
+          <div style="margin-top:12px;text-align:right">
+            <div>Subtotal: R$ ${quote.subtotal.toFixed(2)}</div>
+            <div>Desconto (${quote.descontoPerc}%): R$ ${quote.descontoValor.toFixed(2)}</div>
+            <div style="font-weight:bold;">Total: R$ ${quote.total.toFixed(2)}</div>
+            <div>Parcelas: ${quote.parcelas}x</div>
+          </div>
+
+          <div style="margin-top:18px;border-top:1px dashed #ccc;padding-top:12px"> 
+            <strong>Observações:</strong>
+            <div>${quote.note || ""}</div>
+            <div style="margin-top:8px;font-size:12px;color:#555">Validade desta proposta: 7 dias. Frete e impostos não inclusos, salvo indicação em contrário.</div>
+          </div>
+
+          <div style="margin-top:18px;text-align:center">
+            <button onclick="window.print()" style="padding:10px 18px;border-radius:6px;border:1px solid #888;background:#f5f5f5">Imprimir / Salvar PDF</button>
+          </div>
+        </div>
+      </body>
+      </html>
+    `;
+
+    win.document.write(html);
+    win.document.close();
+  }
+
+  return (
+    <div className="p-6 max-w-6xl mx-auto">
+      <h2 className="text-2xl font-bold mb-4">CRM & Orçamentos</h2>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div className="p-4 border rounded">
+          <h3 className="font-semibold">Clientes</h3>
+          <form onSubmit={addClient} className="mt-2 grid grid-cols-1 gap-2">
+            <input className="p-2 border rounded" placeholder="Nome" value={clientForm.name} onChange={(e) => setClientForm({ ...clientForm, name: e.target.value })} required />
+            <input className="p-2 border rounded" placeholder="Email" value={clientForm.email} onChange={(e) => setClientForm({ ...clientForm, email: e.target.value })} />
+            <input className="p-2 border rounded" placeholder="Telefone" value={clientForm.phone} onChange={(e) => setClientForm({ ...clientForm, phone: e.target.value })} />
+            <input className="p-2 border rounded" placeholder="Endereço" value={clientForm.address} onChange={(e) => setClientForm({ ...clientForm, address: e.target.value })} />
+            <button className="bg-blue-600 text-white p-2 rounded" type="submit">Adicionar Cliente</button>
+          </form>
+
+          <div className="mt-4 max-h-48 overflow-auto">
+            {clients.map((c) => (
+              <div key={c.id} className={`p-2 border-b flex justify-between items-center ${selectedClientId === c.id ? "bg-blue-50" : ""}`}>
+                <div>
+                  <div className="font-medium">{c.name}</div>
+                  <div className="text-sm text-gray-600">{c.email} {c.phone ? `| ${c.phone}` : ""}</div>
+                </div>
+                <div>
+                  <button className="text-sm mr-2" onClick={() => setSelectedClientId(c.id)}>Selecionar</button>
+                  <button className="text-sm text-red-600" onClick={() => setClients((s) => s.filter((x) => x.id !== c.id))}>Excluir</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="p-4 border rounded">
+          <h3 className="font-semibold">Produtos</h3>
+          <form onSubmit={addProduct} className="mt-2 grid grid-cols-1 gap-2">
+            <input className="p-2 border rounded" placeholder="Nome do produto" value={productForm.name} onChange={(e) => setProductForm({ ...productForm, name: e.target.value })} required />
+            <input className="p-2 border rounded" placeholder="Preço (ex: 1500.00)" value={productForm.price} onChange={(e) => setProductForm({ ...productForm, price: e.target.value })} required />
+            <input className="p-2 border rounded" placeholder="SKU (opcional)" value={productForm.sku} onChange={(e) => setProductForm({ ...productForm, sku: e.target.value })} />
+            <button className="bg-green-600 text-white p-2 rounded" type="submit">Adicionar Produto</button>
+          </form>
+
+          <div className="mt-4 max-h-48 overflow-auto">
+            {products.map((p) => (
+              <div key={p.id} className="p-2 border-b flex justify-between items-center">
+                <div>
+                  <div className="font-medium">{p.name}</div>
+                  <div className="text-sm text-gray-600">R$ {Number(p.price).toFixed(2)} {p.sku ? `| ${p.sku}` : ""}</div>
+                </div>
+                <div>
+                  <button className="text-sm mr-2" onClick={() => addToCart(p.id)}>Adicionar ao Orçamento</button>
+                  <button className="text-sm text-red-600" onClick={() => setProducts((s) => s.filter((x) => x.id !== p.id))}>Excluir</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-6 p-4 border rounded">
+        <h3 className="font-semibold">Carrinho / Itens do Orçamento</h3>
+        <div className="mt-3">
+          <div className="flex gap-4 items-center mb-3">
+            <div>
+              <label className="block text-sm">Cliente selecionado</label>
+              <div className="p-2 border rounded">{clients.find((c) => c.id === selectedClientId)?.name || "Nenhum cliente selecionado"}</div>
+            </div>
+
+            <div>
+              <label className="block text-sm">Parcelas</label>
+              <select className="p-2 border rounded" value={parcelas} onChange={(e) => setParcelas(Number(e.target.value))}>
+                {[...Array(9)].map((_, i) => (
+                  <option key={i} value={i + 1}>{i + 1}x</option>
+                ))}
+              </select>
+            </div>
+
+            <div style={{ minWidth: 220 }}>
+              <label className="block text-sm">Observações / Condição de pagamento</label>
+              <input className="p-2 border rounded w-full" placeholder="Ex: 10% de entrada, resto em ..." value={paymentMethodNote} onChange={(e) => setPaymentMethodNote(e.target.value)} />
+            </div>
+          </div>
+
+          <table className="w-full border-collapse">
+            <thead>
+              <tr>
+                <th className="border p-2">Produto</th>
+                <th className="border p-2">Qtd</th>
+                <th className="border p-2">Unit</th>
+                <th className="border p-2">Total</th>
+                <th className="border p-2">Ações</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cart.map((it) => (
+                <tr key={it.id}>
+                  <td className="border p-2">{it.product.name}</td>
+                  <td className="border p-2"><input type="number" min={1} value={it.qty} onChange={(e) => updateQty(it.id, Number(e.target.value))} className="w-20 p-1 border rounded"/></td>
+                  <td className="border p-2">R$ {it.product.price.toFixed(2)}</td>
+                  <td className="border p-2">R$ {(it.product.price * it.qty).toFixed(2)}</td>
+                  <td className="border p-2"><button className="text-red-600" onClick={() => removeFromCart(it.id)}>Remover</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          <div className="mt-4 text-right">
+            <div>Subtotal equipamentos: R$ {subtotalEquipamentos().toFixed(2)}</div>
+            <div>Desconto por {parcelas}x ({descontoPorParcelas(parcelas)}%): R$ {descontoValor().toFixed(2)}</div>
+            <div className="font-bold">Total com desconto: R$ {totalComDesconto().toFixed(2)}</div>
+          </div>
+
+          <div className="mt-4 flex gap-2">
+            <button className="bg-indigo-600 text-white p-2 rounded" onClick={gerarOrcamento}>Gerar e Salvar Orçamento</button>
+            <button className="p-2 border rounded" onClick={() => { setCart([]); }}>Limpar Carrinho</button>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-6 p-4 border rounded">
+        <h3 className="font-semibold">Orçamentos Salvos</h3>
+        <div className="mt-3 space-y-3">
+          {quotes.length === 0 && <div className="text-sm text-gray-600">Nenhum orçamento salvo ainda.</div>}
+          {quotes.map((q) => (
+            <div key={q.id} className="p-3 border rounded flex justify-between items-center">
+              <div>
+                <div className="font-medium">Orçamento #{q.id} — {q.client.name}</div>
+                <div className="text-sm text-gray-600">Criado em {new Date(q.createdAt).toLocaleString()}</div>
+              </div>
+              <div className="flex gap-2">
+                <button className="p-2 border rounded" onClick={() => exportQuoteToWindow(q)}>Abrir / Imprimir</button>
+                <button className="p-2 border rounded" onClick={() => setQuotes((s) => s.filter(x => x.id !== q.id))}>Excluir</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+    </div>
+  );
+}
